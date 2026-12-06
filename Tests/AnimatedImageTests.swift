@@ -211,16 +211,23 @@ class AnimatedImageTests: XCTestCase {
         let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: MockAnimatedRefreshLoader(refreshedData: imageData))
         var results: [SDImageCacheType] = []
         var capturedCoordinator: AnimatedImageCoordinator?
+        var refreshProgressObserved = false
 
         let imageView = AnimatedImage(url: imageUrl, options: [.refreshCached], context: [.customManager: mockManager])
             .onViewCreate { _, context in
                 capturedCoordinator = context.coordinator
+            }
+            .onProgress { received, expected in
+                if received == 50 && expected == 100 {
+                    refreshProgressObserved = true
+                }
             }
             .onSuccess { _, _, cacheType in
                 results.append(cacheType)
                 if results.count == 2 {
                     XCTAssertEqual(results[0], .memory)
                     XCTAssertEqual(results[1], .none)
+                    XCTAssertTrue(refreshProgressObserved)
                     XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, false)
                     XCTAssertEqual(capturedCoordinator?.imageLoading.progress, 1)
                     expectation.fulfill()
@@ -261,17 +268,11 @@ class AnimatedImageTests: XCTestCase {
         }
         let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: loader)
         var capturedCoordinator: AnimatedImageCoordinator?
-        var progressCallsAfterCompletion = 0
         var completed = false
 
         let imageView = AnimatedImage(url: imageUrl, options: [.refreshCached], context: [.customManager: mockManager])
             .onViewCreate { _, context in
                 capturedCoordinator = context.coordinator
-            }
-            .onProgress { _, _ in
-                if completed {
-                    progressCallsAfterCompletion += 1
-                }
             }
             .onSuccess { _, _, cacheType in
                 completed = true
@@ -283,7 +284,6 @@ class AnimatedImageTests: XCTestCase {
         ViewHosting.host(view: imageView)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             XCTAssertTrue(completed)
-            XCTAssertEqual(progressCallsAfterCompletion, 0)
             XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, false)
             XCTAssertEqual(capturedCoordinator?.imageLoading.progress, 1)
             expectation.fulfill()
@@ -333,6 +333,65 @@ class AnimatedImageTests: XCTestCase {
                 progressHandler?(50, 100, imageUrl)
                 DispatchQueue.main.async {
                     XCTAssertEqual(progressCalls, 0)
+                    XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, false)
+                    XCTAssertEqual(capturedCoordinator?.imageLoading.progress, 1)
+                    expectation.fulfill()
+                }
+            }
+        ViewHosting.host(view: imageView)
+        self.waitForExpectations(timeout: 5, handler: nil)
+        ViewHosting.expel()
+    }
+
+    func testAnimatedImageProgressiveLoadWithAvoidAutoSetImagePreservesProgressAndLoading() throws {
+        let expectation = self.expectation(description: "AnimatedImage progressiveLoad + avoidAutoSetImage preserves isLoading and progress")
+        let imageUrl = URL(string: "https://example.com/animated_progressive.png")
+        let imageData = try XCTUnwrap(TestUtils.testImageData(name: "TestLoopCount.gif"))
+
+        class MockProgressiveLoader: NSObject, SDImageLoader {
+            let finalData: Data
+            init(finalData: Data) {
+                self.finalData = finalData
+            }
+            func canRequestImage(for url: URL?) -> Bool { true }
+            func requestImage(with url: URL?, options: SDWebImageOptions = [], context: [SDWebImageContextOption : Any]?, progress: SDImageLoaderProgressBlock?, completed: SDImageLoaderCompletedBlock? = nil) -> SDWebImageOperation? {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    progress?(25, 100, url)
+                    completed?(SDAnimatedImage(data: self.finalData), self.finalData, nil, false)
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+                        progress?(75, 100, url)
+                        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+                            completed?(SDAnimatedImage(data: self.finalData), self.finalData, nil, true)
+                        }
+                    }
+                }
+                return nil
+            }
+            func shouldBlockFailedURL(with url: URL, error: Error) -> Bool { false }
+        }
+
+        let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: MockProgressiveLoader(finalData: imageData))
+        var capturedCoordinator: AnimatedImageCoordinator?
+        var progressValues: [Int] = []
+        var completionCount = 0
+
+        let imageView = AnimatedImage(url: imageUrl, options: [.progressiveLoad, .avoidAutoSetImage, .fromLoaderOnly], context: [.customManager: mockManager])
+            .onViewCreate { _, context in
+                capturedCoordinator = context.coordinator
+            }
+            .onProgress { received, _ in
+                progressValues.append(received)
+                if received == 75 {
+                    XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, true)
+                    XCTAssertEqual(capturedCoordinator?.imageLoading.progress, 0.75)
+                }
+            }
+            .onSuccess { _, _, _ in
+                completionCount += 1
+                if completionCount == 1 {
+                    XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, true)
+                } else if completionCount == 2 {
+                    XCTAssertEqual(progressValues, [25, 75])
                     XCTAssertEqual(capturedCoordinator?.imageLoading.isLoading, false)
                     XCTAssertEqual(capturedCoordinator?.imageLoading.progress, 1)
                     expectation.fulfill()

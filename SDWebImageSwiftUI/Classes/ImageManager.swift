@@ -99,10 +99,9 @@ public final class ImageManager : ObservableObject {
                 guard let self = self, self.loadToken == currentToken else {
                     return
                 }
-                guard self.indicatorStatus.isLoading else {
-                    return
+                if self.indicatorStatus.isLoading {
+                    self.indicatorStatus.progress = progress
                 }
-                self.indicatorStatus.progress = progress
                 self.progressBlock?(receivedSize, expectedSize)
             }
         }) { [weak self] (image, data, error, cacheType, finished, _) in

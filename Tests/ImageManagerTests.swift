@@ -182,11 +182,19 @@ class ImageManagerTests: XCTestCase {
         
         let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: MockRefreshLoader())
         var results: [(image: PlatformImage, cacheType: SDImageCacheType)] = []
+        var refreshProgressObserved = false
+        
+        imageManager.setOnProgress { received, expected in
+            if received == 50 && expected == 100 {
+                refreshProgressObserved = true
+            }
+        }
         
         imageManager.setOnSuccess { image, data, cacheType in
             results.append((image, cacheType))
             if results.count == 2 {
                 XCTAssertEqual(results[0].cacheType, .memory)
+                XCTAssertTrue(refreshProgressObserved)
                 XCTAssertFalse(imageManager.indicatorStatus.isLoading)
                 XCTAssertEqual(imageManager.indicatorStatus.progress, 1)
                 expectation.fulfill()
