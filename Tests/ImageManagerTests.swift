@@ -290,6 +290,93 @@ class ImageManagerTests: XCTestCase {
         self.waitForExpectations(timeout: 5, handler: nil)
     }
 
+    func testImageManagerRefreshCachedProgressBeforeCacheNotModifiedKeepsProgressAtOne() throws {
+        let expectation = self.expectation(description: "RefreshCached progress before cacheNotModified keeps progress at 1")
+        let imageUrl = URL(string: "https://example.com/refresh_progress_not_modified.png")
+        let imageManager = ImageManager()
+        
+        class MockProgressNotModifiedLoader: NSObject, SDImageLoader {
+            func canRequestImage(for url: URL?) -> Bool { true }
+            func requestImage(with url: URL?, options: SDWebImageOptions = [], context: [SDWebImageContextOption : Any]?, progress: SDImageLoaderProgressBlock?, completed: SDImageLoaderCompletedBlock? = nil) -> SDWebImageOperation? {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    progress?(25, 100, url)
+                    let notModifiedError = NSError(domain: SDWebImageErrorDomain, code: SDWebImageError.cacheNotModified.rawValue, userInfo: nil)
+                    completed?(nil, nil, notModifiedError, true)
+                }
+                return nil
+            }
+            func shouldBlockFailedURL(with url: URL, error: Error) -> Bool { false }
+        }
+        
+        let cachedImage = PlatformImage()
+        let cacheKey = SDWebImageManager.shared.cacheKey(for: imageUrl)
+        SDImageCache.shared.store(cachedImage, forKey: cacheKey, toDisk: false)
+        
+        let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: MockProgressNotModifiedLoader())
+        var completionCount = 0
+        imageManager.setOnSuccess { _, _, cacheType in
+            completionCount += 1
+            XCTAssertEqual(cacheType, .memory)
+            XCTAssertFalse(imageManager.indicatorStatus.isLoading)
+            XCTAssertEqual(imageManager.indicatorStatus.progress, 1)
+        }
+        
+        imageManager.load(url: imageUrl, options: [.refreshCached], context: [.customManager: mockManager])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            XCTAssertEqual(completionCount, 1)
+            XCTAssertFalse(imageManager.indicatorStatus.isLoading)
+            XCTAssertEqual(imageManager.indicatorStatus.progress, 1)
+            expectation.fulfill()
+        }
+        self.waitForExpectations(timeout: 5, handler: nil)
+    }
+
+    func testImageManagerStartingNewLoadInSuccessBlockPreservesNewLoadToken() throws {
+        let expectation = self.expectation(description: "Starting new load inside successBlock preserves new load token")
+        let url1 = URL(string: "https://example.com/chained_1.png")
+        let url2 = URL(string: "https://example.com/chained_2.png")
+        let imageManager = ImageManager()
+        
+        class MockChainedLoader: NSObject, SDImageLoader {
+            func canRequestImage(for url: URL?) -> Bool { true }
+            func requestImage(with url: URL?, options: SDWebImageOptions = [], context: [SDWebImageContextOption : Any]?, progress: SDImageLoaderProgressBlock?, completed: SDImageLoaderCompletedBlock? = nil) -> SDWebImageOperation? {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if url?.lastPathComponent == "chained_2.png" {
+                        progress?(50, 100, url)
+                    }
+                    completed?(PlatformImage(), Data(), nil, true)
+                }
+                return nil
+            }
+            func shouldBlockFailedURL(with url: URL, error: Error) -> Bool { false }
+        }
+        
+        let mockManager = SDWebImageManager(cache: SDImageCache.shared, loader: MockChainedLoader())
+        var progressObservedForSecondLoad = false
+        var completions = 0
+        
+        imageManager.setOnProgress { received, expected in
+            if received == 50 && expected == 100 {
+                progressObservedForSecondLoad = true
+            }
+        }
+        
+        imageManager.setOnSuccess { _, _, _ in
+            completions += 1
+            if completions == 1 {
+                imageManager.load(url: url2, options: [.fromLoaderOnly], context: [.customManager: mockManager])
+            } else if completions == 2 {
+                XCTAssertTrue(progressObservedForSecondLoad)
+                XCTAssertFalse(imageManager.indicatorStatus.isLoading)
+                XCTAssertEqual(imageManager.indicatorStatus.progress, 1)
+                expectation.fulfill()
+            }
+        }
+        
+        imageManager.load(url: url1, options: [.fromLoaderOnly], context: [.customManager: mockManager])
+        self.waitForExpectations(timeout: 5, handler: nil)
+    }
+
     func testImageManagerLateProgressIgnoredAfterCompletion() throws {
         let expectation = self.expectation(description: "Late progress after completion is ignored")
         let imageUrl = URL(string: "https://example.com/late_progress.png")
